@@ -21,7 +21,7 @@ const HEADER_LEN: usize = SALT_END + crypto_aead_xchacha20poly1305_ietf_NPUBBYTE
 const TAG_LEN: usize = crypto_aead_xchacha20poly1305_ietf_ABYTES as usize;
 const MAX_FILE: usize = 1024 * 1024;
 const MAX_BODY: usize = MAX_FILE - HEADER_LEN - TAG_LEN;
-const MEMORY_BYTES: usize = 64 * 1024 * 1024;
+pub const MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const KEY_LEN: usize = crypto_aead_xchacha20poly1305_ietf_KEYBYTES as usize;
 pub const MAX_LABEL: usize = 128;
 pub const MAX_PASSWORD: usize = 1024;
@@ -144,6 +144,14 @@ impl Vault {
     pub fn find(&self, label: &[u8]) -> std::result::Result<usize, usize> {
         self.entries
             .binary_search_by(|entry| entry.label.as_slice().cmp(label))
+    }
+
+    pub fn change_master(&mut self, master: &[u8]) -> Result<()> {
+        let header = Header::new()?;
+        let key = header.derive_key(master)?;
+        self.header = header;
+        self.key = key;
+        Ok(())
     }
 
     fn seal(mut self) -> Result<Encrypted> {
@@ -413,6 +421,9 @@ mod tests {
     const MASTER: &[u8] = b"fake master for test vault";
     const SECRET: &[u8] = "fake test secret café".as_bytes();
     const LABEL: &[u8] = b"fake demo label";
+    const NEW_MASTER: &[u8] = b"replacement fake master passphrase";
+    const NEW_SECRET: &[u8] = b"replacement fake entry password";
+    const CRASH_OPERATION: &str = "PASSWORD_MANAGER_TEST_CRASH_OPERATION";
     const CRASH_DIR: &str = "PASSWORD_MANAGER_TEST_CRASH_DIR";
 
     fn entry(label: &[u8]) -> Entry {
@@ -497,6 +508,29 @@ mod tests {
 
     #[test]
     fn process_death_before_rename_releases_lock_and_preserves_commit() {
+        assert_interrupted_save("add");
+    }
+
+    #[test]
+    fn interrupted_update_preserves_the_previous_password() {
+        assert_interrupted_save("update");
+    }
+
+    #[test]
+    fn interrupted_change_master_preserves_the_previous_passphrase() {
+        assert_interrupted_save("change-master");
+    }
+
+    fn mutate(vault: &mut Vault, operation: &str) {
+        match operation {
+            "add" => vault.entries.push(entry(b"recovered label")),
+            "update" => vault.entries[0].password = Zeroizing::new(NEW_SECRET.to_vec()),
+            "change-master" => vault.change_master(NEW_MASTER).unwrap(),
+            _ => panic!("unknown crash test operation"),
+        }
+    }
+
+    fn assert_interrupted_save(operation: &str) {
         let (_directory, store) = fixture();
         let path = store.path.clone();
         let original = fs::read(path.join("passwords.vault")).unwrap();
@@ -509,6 +543,7 @@ mod tests {
                 "--ignored",
             ])
             .env(CRASH_DIR, &path)
+            .env(CRASH_OPERATION, operation)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -534,19 +569,50 @@ mod tests {
         let mut vault = store.read().unwrap().unwrap().unlock(MASTER).unwrap();
         assert_eq!(vault.entries.len(), 1);
         assert_eq!(vault.entries[0].label.as_slice(), LABEL);
-        vault.entries.push(entry(b"recovered label"));
+        assert_eq!(vault.entries[0].password.as_slice(), SECRET);
+        if operation == "change-master" {
+            assert_eq!(
+                store.read().unwrap().unwrap().unlock(NEW_MASTER).err(),
+                Some(UNLOCK_ERROR)
+            );
+        }
+
+        mutate(&mut vault, operation);
         store.save(vault).unwrap();
         assert!(!pending.exists());
+        let updated = fs::read(path.join("passwords.vault")).unwrap();
+        assert_ne!(
+            original[SALT_END..HEADER_LEN],
+            updated[SALT_END..HEADER_LEN]
+        );
+
+        let master = if operation == "change-master" {
+            assert_ne!(
+                original[MAGIC.len()..SALT_END],
+                updated[MAGIC.len()..SALT_END]
+            );
+            assert_eq!(
+                store.read().unwrap().unwrap().unlock(MASTER).err(),
+                Some(UNLOCK_ERROR)
+            );
+            NEW_MASTER
+        } else {
+            assert_eq!(original[..SALT_END], updated[..SALT_END]);
+            MASTER
+        };
+        let reopened = store.read().unwrap().unwrap().unlock(master).unwrap();
+        assert_eq!(reopened.entries[0].label.as_slice(), LABEL);
         assert_eq!(
-            store
-                .read()
-                .unwrap()
-                .unwrap()
-                .unlock(MASTER)
-                .unwrap()
-                .entries
-                .len(),
-            2
+            reopened.entries.len(),
+            if operation == "add" { 2 } else { 1 }
+        );
+        assert_eq!(
+            reopened.entries[0].password.as_slice(),
+            if operation == "update" {
+                NEW_SECRET
+            } else {
+                SECRET
+            }
         );
     }
 
@@ -558,7 +624,7 @@ mod tests {
         };
         let store = Store::at(path.into(), false).unwrap();
         let mut vault = store.read().unwrap().unwrap().unlock(MASTER).unwrap();
-        vault.entries.push(entry(b"interrupted label"));
+        mutate(&mut vault, &std::env::var(CRASH_OPERATION).unwrap());
         store.stage(vault.seal().unwrap()).unwrap();
         println!("staged and synced");
         std::io::stdout().flush().unwrap();

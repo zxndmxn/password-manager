@@ -16,8 +16,13 @@ use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-const USAGE: &str = "Usage: password-manager add | get | list | rm | generate [length]\n\
+const USAGE: &str = "Usage: password-manager add | get | list | rm | update | change-master | generate [length]\n\
 Labels and passphrases are entered at the terminal. get and generate copy for 30 seconds.";
+const MIN_VAULT_MEMLOCK: libc::rlim_t = (vault::MEMORY_BYTES + 32 * 1024 * 1024) as libc::rlim_t;
+const MEMLOCK_HELP: &str = "vault commands require a soft locked-memory limit of at least 96 MiB. \
+In Bash, run `ulimit -Hl` to check the hard limit. If it is at least 98304 KiB, run \
+`ulimit -Sl 98304` in this shell and retry. If the hard limit is lower, see the README for a \
+per-user PAM memlock setting.";
 
 fn main() -> ExitCode {
     match run() {
@@ -29,7 +34,20 @@ fn main() -> ExitCode {
     }
 }
 
-fn protect_process() -> Result<()> {
+fn protect_process(needs_vault: bool) -> Result<()> {
+    if needs_vault {
+        let mut limits = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: limits is writable storage for getrlimit's result.
+        if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limits) } != 0 {
+            return Err("could not check the locked-memory limit");
+        }
+        if limits.rlim_cur < MIN_VAULT_MEMLOCK {
+            return Err(MEMLOCK_HELP);
+        }
+    }
     // SAFETY: These Linux calls take integer flags. Failure is handled before
     // reading any secrets; memory stays locked until the process exits.
     unsafe {
@@ -57,6 +75,30 @@ fn generate(length: usize) -> Result<Zeroizing<Vec<u8>>> {
     Ok(password)
 }
 
+fn new_master(tty: &mut Terminal, stopped: &AtomicBool) -> Result<Zeroizing<Vec<u8>>> {
+    let master = tty.input(
+        b"New master passphrase (at least 12 bytes): ",
+        MAX_PASSWORD,
+        stopped,
+    )?;
+    if master.len() < MIN_MASTER || !vault::valid_password(&master) {
+        return Err("master passphrase must be valid UTF-8 and at least 12 bytes");
+    }
+    let confirmation = tty.input(b"Confirm master passphrase: ", MAX_PASSWORD, stopped)?;
+    if !bool::from(master.as_slice().ct_eq(confirmation.as_slice())) {
+        return Err("master passphrases do not match");
+    }
+    Ok(master)
+}
+
+fn entry_password(tty: &mut Terminal, stopped: &AtomicBool) -> Result<Zeroizing<Vec<u8>>> {
+    let password = tty.input(b"Password to store: ", MAX_PASSWORD, stopped)?;
+    if !vault::valid_password(&password) {
+        return Err("password must be nonempty UTF-8 without control characters");
+    }
+    Ok(password)
+}
+
 fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let argument = args.next();
@@ -73,7 +115,7 @@ fn run() -> Result<()> {
             println!("password-manager {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        "add" | "get" | "list" | "rm" | "generate" => (),
+        "add" | "get" | "list" | "rm" | "update" | "change-master" | "generate" => (),
         _ => return Err(USAGE),
     }
     let length = if command == "generate" {
@@ -92,7 +134,7 @@ fn run() -> Result<()> {
         return Err(USAGE);
     }
 
-    protect_process()?;
+    protect_process(command != "generate")?;
     let stopped = Arc::new(AtomicBool::new(false));
     for signal in [
         libc::SIGINT,
@@ -114,24 +156,22 @@ fn run() -> Result<()> {
     let mut vault = match existing {
         Some(encrypted) => {
             let master = tty.input(b"Master passphrase: ", MAX_PASSWORD, &stopped)?;
-            encrypted.unlock(&master)?
-        }
-        None if command == "add" => {
-            let master = tty.input(
-                b"New master passphrase (at least 12 bytes): ",
-                MAX_PASSWORD,
-                &stopped,
-            )?;
-            if master.len() < MIN_MASTER || !vault::valid_password(&master) {
-                return Err("master passphrase must be valid UTF-8 and at least 12 bytes");
+            let mut vault = encrypted.unlock(&master)?;
+            if command == "change-master" {
+                let replacement = new_master(&mut tty, &stopped)?;
+                if bool::from(master.as_slice().ct_eq(replacement.as_slice())) {
+                    return Err("new master passphrase must differ from the current one");
+                }
+                drop(master);
+                vault.change_master(&replacement)?;
+                drop(replacement);
+                cancelled(&stopped)?;
+                store.save(vault)?;
+                return tty.show(b"Master passphrase changed.\n");
             }
-            let confirmation = tty.input(b"Confirm master passphrase: ", MAX_PASSWORD, &stopped)?;
-            if !bool::from(master.as_slice().ct_eq(confirmation.as_slice())) {
-                return Err("master passphrases do not match");
-            }
-            drop(confirmation);
-            Vault::new(&master)?
+            vault
         }
+        None if command == "add" => Vault::new(&new_master(&mut tty, &stopped)?)?,
         None => return Err("vault does not exist; run add first"),
     };
 
@@ -151,13 +191,17 @@ fn run() -> Result<()> {
     match command {
         "add" => {
             let index = index.err().ok_or("label already exists")?;
-            let password = tty.input(b"Password to store: ", MAX_PASSWORD, &stopped)?;
-            if !vault::valid_password(&password) {
-                return Err("password must be nonempty UTF-8 without control characters");
-            }
+            let password = entry_password(&mut tty, &stopped)?;
             vault.entries.insert(index, Entry { label, password });
             store.save(vault)?;
             tty.show(b"Saved.\n")
+        }
+        "update" => {
+            let index = index.map_err(|_| "label not found")?;
+            vault.entries[index].password = entry_password(&mut tty, &stopped)?;
+            cancelled(&stopped)?;
+            store.save(vault)?;
+            tty.show(b"Password updated.\n")
         }
         "rm" => {
             let index = index.map_err(|_| "label not found")?;
