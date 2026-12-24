@@ -43,7 +43,8 @@ impl Selection {
         }) {
             return Err(X11_ERROR);
         }
-        let (connection, screen) = x11rb::connect(Some(&display)).map_err(|_| X11_ERROR)?;
+        let unix_display = format!("unix/{display}");
+        let (connection, screen) = x11rb::connect(Some(&unix_display)).map_err(|_| X11_ERROR)?;
         let root = connection.setup().roots[screen].root;
         let atom = |name: &[u8]| -> Result<Atom> {
             Ok(connection
