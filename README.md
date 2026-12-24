@@ -2,7 +2,7 @@
 
 Local encrypted password vault for the terminal.
 
-**Version:** 0.1.0 · **Platform:** Linux, with local X11 for clipboard commands
+**Version:** 0.1.1 · **Platform:** Linux, with local X11 for clipboard commands
 
 ## Build and demo
 
@@ -16,7 +16,7 @@ historical security assessment covers earlier upstream versions.
 ./demo.sh
 ```
 
-The demo builds the CLI, walks through all five commands with a disposable
+The demo builds the CLI, walks through all seven commands with a disposable
 vault, and removes that vault on exit. Use the fake inputs it suggests. For
 clipboard commands, paste into an unsaved text field before the 30 seconds
 elapse, or press Ctrl-C to release the selection early.
@@ -33,13 +33,31 @@ target/release/password-manager --help
 | `get` | Copies the selected password to the clipboard. |
 | `list` | Shows labels on the controlling terminal. |
 | `rm` | Removes an entry by label. |
+| `update` | Replaces the password for an existing label. |
+| `change-master` | Prompts for the current passphrase and a new passphrase twice, then re-encrypts the vault under a fresh salt and key. |
 | `generate [length]` | Copies a random password without opening the vault. Default 24 characters, range 16–128. |
 
 The default vault is `$XDG_DATA_HOME/password-manager/passwords.vault` or
 `~/.local/share/password-manager/passwords.vault` when `XDG_DATA_HOME` is
 unset. Set `PASSWORD_MANAGER_DIR` to an absolute path to use a separate vault.
-Vault commands need a controlling terminal and sufficient Linux locked-memory
-allowance for the 64 MiB Argon2 workspace plus process overhead.
+Vault commands check for a 96 MiB soft Linux locked-memory limit before
+prompting. This covers the 64 MiB Argon2 workspace and process overhead. In
+Bash, use `ulimit -Hl` to see the hard limit in KiB. If it is at least
+98304, run `ulimit -Sl 98304` in the same shell before retrying. If the hard
+limit is lower and your login uses `pam_limits`, an administrator can add
+this line to `/etc/security/limits.d/90-password-manager.conf`. Replace
+`YOUR_LOGIN` with your username, then log out and back in.
+[Linux-PAM limits.conf](https://www.man7.org/linux/man-pages/man5/limits.conf.5.html)
+
+```text
+YOUR_LOGIN - memlock 98304
+```
+
+Both clipboard commands mark selections with the same secret hint as
+KeePassXC. CopyQ 17.0.0 skipped both commands in an isolated default
+profile. Clipboard managers and custom CopyQ rules that ignore the hint
+can retain copied passwords after the selection expires.
+[CopyQ clipboard security](https://copyq.readthedocs.io/en/stable/security.html)
 
 See [the format and threat model](DESIGN.md) for the security boundaries.
 

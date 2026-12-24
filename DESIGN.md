@@ -1,6 +1,6 @@
 # Vault format and threat model
 
-The Linux v0.1 CLI stores a single vault in a private directory. The first
+The Linux CLI stores a single vault in a private directory. The first
 `add` asks for a new master passphrase twice. Each subsequent vault command
 reads the passphrase from the controlling terminal with echo disabled.
 
@@ -9,7 +9,7 @@ reads the passphrase from the controlling terminal with echo disabled.
 | Field | Encoding |
 | --- | --- |
 | Format identifier | 8 bytes, ASCII `PMVAULT` followed by byte `01` |
-| Salt | 16 random bytes, created once per vault |
+| Salt | 16 random bytes, generated at vault creation and on master passphrase changes |
 | Nonce | 24 fresh random bytes on every save |
 | Body | XChaCha20-Poly1305 ciphertext, then its 16-byte authentication tag |
 
@@ -26,6 +26,8 @@ file. Saving writes a mode-0600 encrypted staging file, syncs it, atomically
 renames it over the vault, and syncs the directory. A command killed before
 the rename leaves the last committed vault in place. A later save discards
 the interrupted staging file while holding the lock.
+`update` and `change-master` use this same save path. Older vault copies
+remain decryptable with the passphrase in use when they were saved.
 
 ## Protection and limits
 
@@ -41,7 +43,8 @@ it owns. The bundled libsodium releases its Argon2 workspace with `munmap`
 on Linux. Hibernation images, abrupt termination, copies outside the CLI,
 malware, and privileged access are outside the guarantee.
 
-`get` and `generate` own the local X11 clipboard for up to 30 seconds. Other
-applications and clipboard managers can read and retain what they receive.
-Expiry releases only this process's selection. `list` displays labels on
-the terminal, where they can appear in terminal scrollback.
+`get` and `generate` own the local X11 clipboard for up to 30 seconds and
+advertise `x-kde-passwordManagerHint` with the value `secret`. Clipboard
+managers that honor it can skip recording the selection. Other applications
+can read and retain the data. Expiry releases only this process's selection.
+`list` displays labels on the terminal, where they can appear in scrollback.
