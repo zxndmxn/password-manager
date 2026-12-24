@@ -1,0 +1,17 @@
+[package]
+name = "password-manager"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+getrandom = "0.3.4"
+libc = "0.2"
+libsodium-sys-stable = "1.25.0"
+signal-hook = { version = "0.3", default-features = false }
+subtle = { version = "2.6", default-features = false }
+x11rb = "0.13"
+zeroize = "1.8"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,4 @@
+/target/
+*.vault
+.vault.pending
+vault.lock

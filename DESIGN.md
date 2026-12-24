@@ -34,12 +34,12 @@ The passphrase protects labels and passwords, and authentication detects
 tampering. An attacker can try passphrase guesses offline or restore an older
 valid vault. Use a strong, unique passphrase. There is no recovery key.
 
-The CLI takes no passwords in arguments, writes no plaintext vault files or
-logs, disables its own core dumps, and zeroizes owned secret buffers and the
-Argon2 working memory when released normally. OS swap, hibernation, abrupt
-termination, library or kernel copies, malware, and privileged access are
-outside that memory guarantee. Use encrypted swap or disable it and
-hibernation if plaintext must stay off persistent media at the OS level.
+The CLI takes no passwords in arguments and writes only ciphertext to vault
+files. It disables its own core dumps and requires Linux to lock its process
+memory against swap before collecting secrets. It zeroizes the secret buffers
+it owns. The bundled libsodium releases its Argon2 workspace with `munmap`
+on Linux. Hibernation images, abrupt termination, copies outside the CLI,
+malware, and privileged access are outside the guarantee.
 
 `get` and `generate` own the local X11 clipboard for up to 30 seconds. Other
 applications and clipboard managers can read and retain what they receive.
