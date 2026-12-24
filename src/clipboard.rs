@@ -26,6 +26,7 @@ struct Selection {
     targets: Atom,
     timestamp: Atom,
     utf8: Atom,
+    secret_hint: Atom,
     acquired: Timestamp,
 }
 
@@ -58,6 +59,7 @@ impl Selection {
         let targets = atom(b"TARGETS")?;
         let timestamp = atom(b"TIMESTAMP")?;
         let utf8 = atom(b"UTF8_STRING")?;
+        let secret_hint = atom(b"x-kde-passwordManagerHint")?;
         let window = connection.generate_id().map_err(|_| X11_ERROR)?;
         connection
             .create_window(
@@ -119,6 +121,7 @@ impl Selection {
             targets,
             timestamp,
             utf8,
+            secret_hint,
             acquired,
         })
     }
@@ -146,7 +149,7 @@ impl Selection {
                 password,
             ))
         } else if request.target == self.targets {
-            let mut supported = vec![self.targets, self.timestamp, self.utf8];
+            let mut supported = vec![self.targets, self.timestamp, self.utf8, self.secret_hint];
             if password.is_ascii() {
                 supported.push(AtomEnum::STRING.into());
             }
@@ -156,6 +159,14 @@ impl Selection {
                 property,
                 AtomEnum::ATOM,
                 &supported,
+            ))
+        } else if request.target == self.secret_hint {
+            Some(self.connection.change_property8(
+                PropMode::REPLACE,
+                request.requestor,
+                property,
+                self.secret_hint,
+                b"secret",
             ))
         } else if request.target == self.timestamp {
             Some(self.connection.change_property32(
@@ -194,6 +205,9 @@ pub fn copy(password: &[u8], tty: &mut Terminal, stopped: &AtomicBool) -> Result
     let selection = Selection::claim()?;
     let expires = Instant::now() + TTL;
     tty.show(b"Copied for up to 30 seconds. Press Ctrl-C to clear early.\n")?;
+    tty.show(
+        b"Marked secret. CopyQ and other clipboard managers can retain it if they ignore the hint.\n",
+    )?;
     while Instant::now() < expires && cancelled(stopped).is_ok() {
         match selection
             .connection
