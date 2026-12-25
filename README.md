@@ -40,6 +40,22 @@ cargo install --path . --locked
 password-manager --version    # password-manager 0.1.1
 ```
 
+<details>
+<summary><b>Prebuilt Linux x86-64 binary</b></summary>
+
+The release binary requires glibc 2.34 or later.
+
+```sh
+release=https://github.com/zxndmxn/password-manager/releases/download/v0.1.1
+curl -fsSLO "$release/password-manager-linux-amd64"
+curl -fsSLO "$release/SHA256SUMS"
+sha256sum -c SHA256SUMS
+chmod +x password-manager-linux-amd64
+./password-manager-linux-amd64 --version
+```
+
+</details>
+
 ## Use
 
 | Command | What it does |
