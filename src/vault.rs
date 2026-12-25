@@ -11,6 +11,8 @@ use libsodium_sys::{
     crypto_aead_xchacha20poly1305_ietf_encrypt_detached, crypto_pwhash,
     crypto_pwhash_ALG_ARGON2ID13, crypto_pwhash_SALTBYTES, sodium_init,
 };
+use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
+use rustix::io::Errno;
 use zeroize::Zeroizing;
 
 use crate::{Result, random};
@@ -23,6 +25,12 @@ const MAX_FILE: usize = 1024 * 1024;
 const MAX_BODY: usize = MAX_FILE - HEADER_LEN - TAG_LEN;
 pub const MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const KEY_LEN: usize = crypto_aead_xchacha20poly1305_ietf_KEYBYTES as usize;
+const PRIVATE_OPEN: OFlags = OFlags::NOFOLLOW
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
+const PRIVATE_MODE: Mode = Mode::RUSR.union(Mode::WUSR);
+const VAULT_NAME: &str = "passwords.vault";
+const STAGE_NAME: &str = ".vault.pending";
 pub const MAX_LABEL: usize = 128;
 pub const MAX_PASSWORD: usize = 1024;
 pub const MIN_MASTER: usize = 12;
@@ -246,6 +254,7 @@ fn decode(mut body: &[u8]) -> Result<Vec<Entry>> {
 }
 
 pub struct Store {
+    #[cfg(test)]
     path: PathBuf,
     directory: File,
     _lock: File,
@@ -264,14 +273,6 @@ fn private_file(file: &File) -> Result<fs::Metadata> {
         return Err("vault files must be private, singly linked regular files owned by you");
     }
     Ok(metadata)
-}
-
-fn private_options() -> OpenOptions {
-    let mut options = OpenOptions::new();
-    options
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    options
 }
 
 fn create_directory(path: &Path) -> std::io::Result<()> {
@@ -327,18 +328,22 @@ impl Store {
         ) {
             return Err("vault directory must be private and owned by you");
         }
-        let lock = private_options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .open(path.join("vault.lock"))
-            .map_err(|_| "could not open vault lock")?;
+        // Keep all vault and lock operations relative to this checked directory.
+        let lock = openat(
+            &directory,
+            "vault.lock",
+            PRIVATE_OPEN | OFlags::RDWR | OFlags::CREATE,
+            PRIVATE_MODE,
+        )
+        .map(File::from)
+        .map_err(|_| "could not open vault lock")?;
         private_file(&lock)?;
         lock.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => "vault is busy; finish the other command and retry",
             TryLockError::Error(_) => "could not lock vault",
         })?;
         Ok(Self {
+            #[cfg(test)]
             path,
             directory,
             _lock: lock,
@@ -346,12 +351,14 @@ impl Store {
     }
 
     pub fn read(&self) -> Result<Option<Encrypted>> {
-        let mut file = match private_options()
-            .read(true)
-            .open(self.path.join("passwords.vault"))
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        let mut file = match openat(
+            &self.directory,
+            VAULT_NAME,
+            PRIVATE_OPEN | OFlags::RDONLY,
+            Mode::empty(),
+        ) {
+            Ok(fd) => File::from(fd),
+            Err(Errno::NOENT) => return Ok(None),
             Err(_) => return Err("could not open vault"),
         };
         let len = private_file(&file)?.len();
@@ -381,28 +388,26 @@ impl Store {
 
     pub fn save(&self, vault: Vault) -> Result<()> {
         self.stage(vault.seal()?)?;
-        fs::rename(
-            self.path.join(".vault.pending"),
-            self.path.join("passwords.vault"),
-        )
-        .map_err(|_| "could not replace vault")?;
+        renameat(&self.directory, STAGE_NAME, &self.directory, VAULT_NAME)
+            .map_err(|_| "could not replace vault")?;
         self.directory
             .sync_all()
             .map_err(|_| "vault replaced but directory sync failed")
     }
 
     fn stage(&self, sealed: Encrypted) -> Result<()> {
-        let path = self.path.join(".vault.pending");
-        match fs::remove_file(&path) {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        match unlinkat(&self.directory, STAGE_NAME, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => (),
             Err(_) => return Err("could not remove interrupted staging file"),
         }
-        let mut file = private_options()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|_| "could not create staging file")?;
+        let mut file = openat(
+            &self.directory,
+            STAGE_NAME,
+            PRIVATE_OPEN | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+            PRIVATE_MODE,
+        )
+        .map(File::from)
+        .map_err(|_| "could not create staging file")?;
         file.write_all(&sealed.header.0)
             .and_then(|()| file.write_all(&sealed.body))
             .and_then(|()| file.write_all(&sealed.tag))
@@ -504,6 +509,49 @@ mod tests {
         fs::write(&path, &original[..HEADER_LEN]).unwrap();
         assert_eq!(store.read().err(), Some("invalid vault file size"));
         assert!(!store.path.join(".vault.pending").exists());
+    }
+
+    #[test]
+    fn invalid_file_headers_and_oversize_are_rejected_before_unlock() {
+        let (_directory, store) = fixture();
+        let path = store.path.join(VAULT_NAME);
+        let original = fs::read(&path).unwrap();
+        for prefix in [b"\xef\xbb\xbf".as_slice(), b"\xff\x00\x80", b"PMVAULT\x02"] {
+            let mut invalid = original.clone();
+            invalid[..prefix.len()].copy_from_slice(prefix);
+            fs::write(&path, &invalid).unwrap();
+            assert_eq!(store.read().err(), Some("unrecognized vault format"));
+        }
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(MAX_FILE as u64 + 1)
+            .unwrap();
+        assert_eq!(store.read().err(), Some("invalid vault file size"));
+    }
+
+    #[test]
+    fn open_vault_stays_with_its_lock_if_the_directory_moves() {
+        let (directory, store) = fixture();
+        let moved = directory.path().join("moved");
+        fs::rename(&store.path, &moved).unwrap();
+        let replacement = Store::at(store.path.clone(), true).unwrap();
+        let mut vault = store.read().unwrap().unwrap().unlock(MASTER).unwrap();
+        vault.entries.clear();
+        store.save(vault).unwrap();
+        assert!(replacement.read().unwrap().is_none());
+        assert!(
+            store
+                .read()
+                .unwrap()
+                .unwrap()
+                .unlock(MASTER)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(moved.join(VAULT_NAME).exists());
     }
 
     #[test]
