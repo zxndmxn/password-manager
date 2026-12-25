@@ -1,94 +1,125 @@
 # password-manager
 
-Local encrypted password vault for the terminal. This is a learning
-project. It has not been security-audited. Linux with local X11 only.
+**Keeps your passwords in one encrypted file and hands you one at a time, for 30 seconds.**
 
-**Version:** 0.1.1
+**A learning project, not audited. Linux with X11 only.**
 
-## Install from source
+<img src="docs/hero.svg" width="480" alt="An unreadable vault file opens into four labelled keys. The email key is on the clipboard for 30 seconds.">
 
-On Debian or Ubuntu, install the system dependencies first.
+A terminal vault in Rust. No telemetry.
 
-```sh
+## Try it
+
+A throwaway vault holding four fake entries. Nothing you type is shown:
+
+```
+$ password-manager list
+Master passphrase: 
+bank
+email
+library card
+wifi
+$ password-manager get
+Master passphrase: 
+Label: 
+Copied for up to 30 seconds. Press Ctrl-C to clear early.
+Marked secret. CopyQ and other clipboard managers can retain it if they ignore the hint.
+Clipboard released.
+```
+
+From the cloned folder, `./demo.sh` walks through all seven commands with a disposable vault and removes it on exit. Use the fake inputs it suggests.
+
+## Install
+
+Needs git, a C compiler and [rustup](https://rust-lang.org/tools/install/), which reads the pinned toolchain from `rust-toolchain.toml`.
+
+```
+git clone https://github.com/zxndmxn/password-manager
+cd password-manager
+cargo install --path . --locked
+password-manager --version    # password-manager 0.1.1
+```
+
+## Use
+
+| Command | What it does |
+| --- | --- |
+| `add` | Asks for a label and password. Creates the vault on first use. |
+| `get` | Copies one password to the clipboard. |
+| `list` | Shows the labels. |
+| `update` | Replaces the password for a label. |
+| `rm` | Removes an entry. |
+| `change-master` | Sets a new passphrase and re-encrypts the vault under a fresh salt and key. |
+| `generate [length]` | Copies a random password without opening the vault. 24 characters unless you say 16 to 128. |
+
+Exit `0` success, `1` any error, including bad arguments.
+
+## Limits
+
+**There is no recovery key.** Forget the passphrase and the vault stays shut. Someone who steals the file can guess at the passphrase offline, so make it long and unique.
+
+Other programs can read the clipboard during those 30 seconds, and one that ignores the secret hint can keep a copy. [DESIGN.md](DESIGN.md) has the file format and the full threat model.
+
+<details>
+<summary><b>Setting up a fresh Debian or Ubuntu</b></summary>
+
+```
 sudo apt-get update
 sudo apt-get install -y build-essential ca-certificates curl git
 ```
 
-If you don't have rustup, install it in your home directory. [Rust installation](https://rust-lang.org/tools/install/)
+If you don't have rustup, install it in your home directory:
 
-```sh
+```
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
 . "$HOME/.cargo/env"
 ```
 
-Clone and install the CLI. Rustup reads the pinned toolchain from
-`rust-toolchain.toml`. The build bundles libsodium for Argon2id and
-XChaCha20-Poly1305.
+The build bundles libsodium for Argon2id and XChaCha20-Poly1305.
 
-```sh
-git clone https://github.com/zxndmxn/password-manager.git
-cd password-manager
-cargo install --path . --locked
-password-manager --version
+</details>
+
+<details>
+<summary><b>Where the vault lives</b></summary>
+
+`$XDG_DATA_HOME/password-manager/passwords.vault`, or `~/.local/share/password-manager/passwords.vault` when `XDG_DATA_HOME` is unset. Set `PASSWORD_MANAGER_DIR` to an absolute path to use a separate vault. Keep it on a trusted local filesystem in a directory owned by you.
+
+</details>
+
+<details>
+<summary><b>If it asks for more locked memory</b></summary>
+
+Vault commands check for a 96 MiB soft Linux locked-memory limit before prompting. This covers the 64 MiB Argon2 workspace and process overhead.
+
+In Bash, `ulimit -Hl` shows the hard limit in KiB. If it is at least 98304, run `ulimit -Sl 98304` in the same shell and retry. If it is lower and your login uses `pam_limits`, an administrator can add this line to `/etc/security/limits.d/90-password-manager.conf`. Replace `YOUR_LOGIN` with your username, then log out and back in. See [limits.conf](https://www.man7.org/linux/man-pages/man5/limits.conf.5.html).
+
 ```
-
-The version command prints `password-manager 0.1.1`. Command exit codes are
-`0` for success and `1` for a reported error, including invalid arguments.
-
-## Demo and tests
-
-```sh
-./demo.sh
-```
-
-The demo builds the CLI, walks through all seven commands with a disposable
-vault, and removes that vault on exit. Use the fake inputs it suggests. For
-clipboard commands, paste into an unsaved text field before the 30 seconds
-elapse, or press Ctrl-C to release the selection early.
-
-```sh
-cargo test --locked
-password-manager --help
-```
-
-| Command | Behavior |
-| --- | --- |
-| `add` | Prompts for a label and password. Creates the vault on first use. |
-| `get` | Copies the selected password to the clipboard. |
-| `list` | Shows labels on the controlling terminal. |
-| `rm` | Removes an entry by label. |
-| `update` | Replaces the password for an existing label. |
-| `change-master` | Prompts for the current passphrase and a new passphrase twice, then re-encrypts the vault under a fresh salt and key. |
-| `generate [length]` | Copies a random password without opening the vault. Default 24 characters, range 16–128. |
-
-The default vault is `$XDG_DATA_HOME/password-manager/passwords.vault` or
-`~/.local/share/password-manager/passwords.vault` when `XDG_DATA_HOME` is
-unset. Set `PASSWORD_MANAGER_DIR` to an absolute path to use a separate vault.
-Keep the vault on a trusted local filesystem in a directory owned by you.
-Vault commands check for a 96 MiB soft Linux locked-memory limit before
-prompting. This covers the 64 MiB Argon2 workspace and process overhead. In
-Bash, use `ulimit -Hl` to see the hard limit in KiB. If it is at least
-98304, run `ulimit -Sl 98304` in the same shell before retrying. If the hard
-limit is lower and your login uses `pam_limits`, an administrator can add
-this line to `/etc/security/limits.d/90-password-manager.conf`. Replace
-`YOUR_LOGIN` with your username, then log out and back in.
-[Linux-PAM limits.conf](https://www.man7.org/linux/man-pages/man5/limits.conf.5.html)
-
-```text
 YOUR_LOGIN - memlock 98304
 ```
 
-Both clipboard commands mark selections with the same secret hint as
-KeePassXC. CopyQ 17.0.0 skipped both commands in an isolated default
-profile. Clipboard managers and custom CopyQ rules that ignore the hint
-can retain copied passwords after the selection expires.
-[CopyQ clipboard security](https://copyq.readthedocs.io/en/stable/security.html)
+</details>
 
-See [the format and threat model](DESIGN.md) for the security boundaries.
+<details>
+<summary><b>Clipboard managers</b></summary>
 
-The project is available under the [MIT License](LICENSE).
+`get` and `generate` mark what they copy with the same secret hint as KeePassXC. CopyQ 17.0.0 skipped both in an isolated default profile. Clipboard managers and custom CopyQ rules that ignore the hint can keep copied passwords after the 30 seconds. See [CopyQ clipboard security](https://copyq.readthedocs.io/en/stable/security.html).
 
-## Rules
-- Small, single-purpose, works end to end before it grows.
-- Tests for the core logic. No telemetry.
-- Use only on systems you own or are authorized to test.
+</details>
+
+<details>
+<summary><b>Build and test</b></summary>
+
+```
+cargo test --locked
+./demo.sh
+```
+
+For the demo's clipboard steps, paste into an unsaved text field before the 30 seconds are up, or press Ctrl-C to release it early.
+
+</details>
+
+---
+
+Use it only on systems you own or are authorized to test.
+
+By [zxndmxn](https://github.com/zxndmxn) · [kamas.dev](https://kamas.dev) · [MIT](LICENSE)
