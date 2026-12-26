@@ -1,4 +1,10 @@
-# v0.1.1 release notes
+# Release notes
+
+## v0.1.2
+
+If the vault directory cannot be created, the command now returns an error instead of crashing.
+
+## v0.1.1
 
 The first public release of password-manager is a Rust learning project for
 Linux with local X11. It has not been security-audited.

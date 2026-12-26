@@ -37,7 +37,7 @@ Needs git, a C compiler and [rustup](https://rust-lang.org/tools/install/), whic
 git clone https://github.com/zxndmxn/password-manager
 cd password-manager
 cargo install --path . --locked
-password-manager --version    # password-manager 0.1.1
+password-manager --version    # password-manager 0.1.2
 ```
 
 <details>
@@ -46,7 +46,7 @@ password-manager --version    # password-manager 0.1.1
 The release binary requires glibc 2.34 or later.
 
 ```sh
-release=https://github.com/zxndmxn/password-manager/releases/download/v0.1.1
+release=https://github.com/zxndmxn/password-manager/releases/download/v0.1.2
 curl -fsSLO "$release/password-manager-linux-amd64"
 curl -fsSLO "$release/SHA256SUMS"
 sha256sum -c SHA256SUMS
