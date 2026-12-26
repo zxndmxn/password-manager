@@ -282,7 +282,12 @@ fn create_directory(path: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let parent = path.parent().ok_or(error)?;
             create_directory(parent)?;
-            create_directory(path)
+            // One retry only: some filesystems, such as /proc, keep answering
+            // NotFound, and calling ourselves again would never end.
+            match DirBuilder::new().mode(0o700).create(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error),
+                _ => File::open(parent)?.sync_all(),
+            }
         }
         Err(error) => Err(error),
     }
@@ -428,6 +433,11 @@ mod tests {
     const LABEL: &[u8] = b"fake demo label";
     const NEW_MASTER: &[u8] = b"replacement fake master passphrase";
     const NEW_SECRET: &[u8] = b"replacement fake entry password";
+
+    #[test]
+    fn a_directory_that_cannot_be_made_is_an_error() {
+        assert!(create_directory(Path::new("/proc/nope/deeper")).is_err());
+    }
     const CRASH_OPERATION: &str = "PASSWORD_MANAGER_TEST_CRASH_OPERATION";
     const CRASH_DIR: &str = "PASSWORD_MANAGER_TEST_CRASH_DIR";
 
